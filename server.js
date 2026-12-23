@@ -21,4 +21,3 @@ module.exports = {
   warn: (message, meta) => log('warn', message, meta),
   error: (message, meta) => log('error', message, meta),
 };
-                                                                                  //kjhaafdoadfhodfbwefbweu
