@@ -1,23 +1,37 @@
-function log(level, message, meta = {}) {
-  const entry = {
-    level,
-    message,
-    timestamp: new Date().toISOString(),
-    ...meta,
-  };
-  const output = JSON.stringify(entry);
+const express = require('express');
+const userRoutes = require('./routes/userRoutes');
+const errorHandler = require('./middleware/errorHandler');
+const logger = require('./utils/logger');
 
-  if (level === 'error') {
-    console.error(output);
-  } else if (level === 'warn') {
-    console.warn(output);
-  } else {
-    console.log(output);
-  }
+const app = express();
+
+app.disable('x-powered-by');
+app.use(express.json({ limit: '100kb' }));
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  next();
+});
+
+app.get('/health', (req, res) => {
+  res.status(200).json({ status: 'ok' });
+});
+
+app.use('/api/users', userRoutes);
+
+app.use((req, res) => {
+  res.status(404).json({ error: 'Route not found' });
+});
+
+app.use(errorHandler);
+
+const PORT = Number(process.env.PORT) || 3000;
+
+if (require.main === module) {
+  app.listen(PORT, () => {
+    logger.info('Payment gateway service started', { port: PORT });
+  });
 }
 
-module.exports = {
-  info: (message, meta) => log('info', message, meta),
-  warn: (message, meta) => log('warn', message, meta),
-  error: (message, meta) => log('error', message, meta),
-};
+module.exports = app;

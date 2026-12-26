@@ -1,97 +1,86 @@
-const db = require('../db');
+const crypto = require('crypto');
+const db = require('../config/db');
+const authService = require('../services/authService');
+const logger = require('../utils/logger');
 
-const SAFE_FILTER_FIELDS = new Set(['status', 'currency', 'tier']);
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-function parseJsonFilter(rawFilter) {
-  if (!rawFilter) return {};
-  if (typeof rawFilter === 'object' && !Array.isArray(rawFilter)) {
-    return rawFilter;
-  }
-
-  let parsed;
-  try {
-    parsed = JSON.parse(String(rawFilter));
-  } catch {
-    const err = new Error('Invalid JSON filter payload');
-    err.statusCode = 400;
-    throw err;
-  }
-
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    const err = new Error('Filter payload must be a JSON object');
-    err.statusCode = 400;
-    throw err;
-  }
-
-  const sanitized = {};
-  for (const [key, value] of Object.entries(parsed)) {
-    if (SAFE_FILTER_FIELDS.has(key) && typeof value === 'string') {
-      sanitized[key] = value.trim();
-    }
-  }
-  return sanitized;
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derivedKey = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derivedKey}`;
 }
 
-async function getUserById(req, res, next) {
+async function registerUser(req, res, next) {
   try {
-    const userId = String(req.params.id || '').trim();
-    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(userId)) {
-      return res.status(400).json({ error: 'Invalid user ID format' });
+    const { email, password, name } = req.body || {};
+
+    if (!email || typeof email !== 'string' || !EMAIL_PATTERN.test(email.trim())) {
+      return res.status(400).json({ error: 'A valid email address is required' });
     }
 
-    const result = await db.raw(
-      'SELECT id, email, full_name, role, created_at FROM users WHERE id = ? LIMIT 1',
+    if (!password || typeof password !== 'string' || password.length < 10) {
+      return res.status(400).json({ error: 'Password must be at least 10 characters' });
+    }
+
+    if (!name || typeof name !== 'string' || name.trim().length < 2) {
+      return res.status(400).json({ error: 'Name must be at least 2 characters' });
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    const passwordHash = hashPassword(password);
+
+    const result = await db.query(
+      `INSERT INTO users (email, password_hash, name)
+       VALUES ($1, $2, $3)
+       RETURNING id, email, name, created_at`,
+      [normalizedEmail, passwordHash, name.trim()]
+    );
+
+    const user = result.rows[0];
+    const session = await authService.createSession(user.id);
+
+    logger.info('User registered', { userId: user.id });
+
+    return res.status(201).json({
+      user,
+      sessionToken: session.token,
+      expiresAt: session.expiresAt,
+    });
+  } catch (err) {
+    if (err && err.code === '23505') {
+      return res.status(409).json({ error: 'An account with this email already exists' });
+    }
+    return next(err);
+  }
+}
+
+async function getUserProfile(req, res, next) {
+  try {
+    const userId = req.user && req.user.id;
+    if (!userId) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+
+    const result = await db.query(
+      `SELECT id, email, name, created_at
+       FROM users
+       WHERE id = $1`,
       [userId]
     );
 
-    const user = result?.rows?.[0] || result?.[0] || null;
+    const user = result.rows[0];
     if (!user) {
       return res.status(404).json({ error: 'User not found' });
     }
 
     return res.status(200).json({ user });
-  } catch (error) {
-    return next(error);
-  }
-}
-
-async function searchUsers(req, res, next) {
-  try {
-    const filters = parseJsonFilter(req.query.filter || req.body?.filter);
-    const clauses = [];
-    const params = [];
-
-    if (filters.status) {
-      clauses.push('status = ?');
-      params.push(filters.status);
-    }
-    if (filters.tier) {
-      clauses.push('tier = ?');
-      params.push(filters.tier);
-    }
-
-    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
-    const query = `
-      SELECT id, email, full_name, status, tier, created_at
-      FROM users
-      ${whereSql}
-      ORDER BY created_at DESC
-      LIMIT 50
-    `;
-
-    const result = await db.raw(query, params);
-    const users = result?.rows || result || [];
-
-    return res.status(200).json({ users });
-  } catch (error) {
-    if (error.statusCode === 400) {
-      return res.status(400).json({ error: error.message });
-    }
-    return next(error);
+  } catch (err) {
+    return next(err);
   }
 }
 
 module.exports = {
-  getUserById,
-  searchUsers,
+  registerUser,
+  getUserProfile,
 };
