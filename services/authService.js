@@ -33,7 +33,7 @@ async function verifySession(rawSessionToken) {
   const result = await db.query(
     `SELECT user_id, expires_at
      FROM user_sessions
-     WHERE token_hash = $1 AND expires_at > NOW()`,
+     WHERE token_hash = $1`,
     [tokenHash]
   );
 
